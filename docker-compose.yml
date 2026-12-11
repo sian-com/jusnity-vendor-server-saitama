@@ -1,4 +1,4 @@
-name: jusnity-lab-d158-main
+name: jusnity-lab-d158-solution
 
 services:
   db:
@@ -6,13 +6,13 @@ services:
     environment:
       POSTGRES_DB: lab_ip_registry
       POSTGRES_USER: postgres
-      # 構築時の初期パスワードのまま（教材用の脆弱な設定）
-      POSTGRES_PASSWORD: postgres
+      # 層2：初期パスワードから変更（教材用のデモ値。実運用では秘密情報の管理機構から渡す）
+      POSTGRES_PASSWORD: demo_pg_root_pass_change_me
     volumes:
       - ./db/init.sql:/docker-entrypoint-initdb.d/01_init.sql:ro
-    # 構築時の確認用に開けた DB ポートがそのまま残っている（教材用の脆弱な設定）
-    ports:
-      - "127.0.0.1:${LAB_DB_PORT:-23801}:5432"
+    # 層2：ホスト側の DB ポートは出さない。外へ出られない内部ネットワークだけにつなぐ
+    networks:
+      - backend
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d lab_ip_registry"]
       interval: 2s
@@ -26,6 +26,18 @@ services:
     depends_on:
       db:
         condition: service_healthy
+    expose:
+      - "8000"
+    # 層2：app も内部ネットワークだけ（外向き通信の既定経路を持たない）
+    networks:
+      - backend
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
 
   gateway:
     image: nginx:1.27-alpine
@@ -33,5 +45,14 @@ services:
       - ./gateway/nginx.conf:/etc/nginx/conf.d/default.conf:ro
     depends_on:
       - app
+    # 入口のゲートウェイだけが外側（edge）と内部（backend）の両方につながる
+    networks:
+      - edge
+      - backend
     ports:
       - "127.0.0.1:${LAB_PORT:-23800}:8080"
+
+networks:
+  edge:
+  backend:
+    internal: true

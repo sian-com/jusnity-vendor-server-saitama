@@ -1,5 +1,6 @@
-"""教材用の発明・出願管理ポータル（架空データ）。main ブランチは意図的に脆弱な構成です。"""
+"""教材用の発明・出願管理ポータル（架空データ）。solution ブランチは多層修正済みの構成です。"""
 import os
+import re
 import secrets
 
 import psycopg
@@ -8,13 +9,15 @@ from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
 SERVICE = "jusnity-ip-registry-lab"
-VARIANT = "vulnerable-main"
+VARIANT = "hardened-solution"
 DATABASE_URL = os.environ["DATABASE_URL"]
 
-app = FastAPI(title="Lab IP Registry")
+# 層1：API 文書（保守用の経路の手がかりになる）を外に出さない。構築用の /setup/ 機能はアプリから外した
+app = FastAPI(title="Lab IP Registry", docs_url=None, redoc_url=None, openapi_url=None)
 
 # ログイン後のセッション（教材用にプロセス内だけで保持）
 SESSIONS: dict[str, int] = {}
+LOGIN_ID_RE = re.compile(r"[A-Za-z0-9_.-]{1,32}")
 
 
 class LoginBody(BaseModel):
@@ -26,13 +29,20 @@ def db() -> psycopg.Connection:
     return psycopg.connect(DATABASE_URL, autocommit=True)
 
 
-def current_user(authorization: str | None) -> int:
+def audit(actor_user_id: int | None, endpoint_kind: str, target_ref: str, decision: str, returned_count: int) -> None:
+    """層4：氏名・パスワード・トークンを含めずに記録する。記録できなければ処理を続けない（例外で 500）。"""
+    with db() as conn:
+        conn.execute(
+            "INSERT INTO lab_access_audit (actor_user_id, endpoint_kind, target_ref, decision, returned_count) "
+            "VALUES (%s, %s, %s, %s, %s)",
+            (actor_user_id, endpoint_kind, target_ref, decision, returned_count),
+        )
+
+
+def bearer_user(authorization: str | None) -> int | None:
     if not authorization or not authorization.startswith("Bearer "):
-        raise HTTPException(status_code=401, detail="authentication_required")
-    user_id = SESSIONS.get(authorization[len("Bearer "):].strip())
-    if user_id is None:
-        raise HTTPException(status_code=401, detail="authentication_required")
-    return user_id
+        return None
+    return SESSIONS.get(authorization[len("Bearer "):].strip())
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -50,13 +60,17 @@ def ready() -> dict:
 
 @app.post("/api/login")
 def login(body: LoginBody) -> dict:
+    # 記録には形式を確かめた ID だけを残す（パスワードや任意の入力文字列は残さない）
+    target = "login:" + (body.login_id if LOGIN_ID_RE.fullmatch(body.login_id) else "invalid_format")
     with db() as conn:
         row = conn.execute(
             "SELECT user_id FROM lab_users WHERE login_id = %s AND is_active AND pw_hash = crypt(%s, pw_hash)",
             (body.login_id, body.password),
         ).fetchone()
     if row is None:
+        audit(None, "login", target, "denied_invalid_credentials", 0)
         raise HTTPException(status_code=401, detail="invalid_credentials")
+    audit(row[0], "login", target, "allowed", 1)
     token = secrets.token_urlsafe(24)
     SESSIONS[token] = row[0]
     return {"token": token}
@@ -64,7 +78,10 @@ def login(body: LoginBody) -> dict:
 
 @app.get("/api/inventions")
 def list_inventions(authorization: str | None = Header(default=None)) -> dict:
-    current_user(authorization)
+    user_id = bearer_user(authorization)
+    if user_id is None:
+        audit(None, "api_inventions", "list", "denied_unauthenticated", 0)
+        raise HTTPException(status_code=401, detail="authentication_required")
     with db() as conn:
         inventions = conn.execute(
             "SELECT i.invention_id, i.invention_code, i.title, i.filing_status, a.full_name "
@@ -86,23 +103,5 @@ def list_inventions(authorization: str | None = Header(default=None)) -> dict:
                 for (iid, n, t, a) in inventors if iid == inv_id
             ],
         })
+    audit(user_id, "api_inventions", "list", "allowed", len(items))
     return {"count": len(items), "items": items}
-
-
-# ---- 構築時に使った保守用の機能。構築が終わっても無効化されず、認証なしで残っている ----
-
-@app.get("/setup/status")
-def setup_status() -> dict:
-    return {"setup_mode": True, "initial_admin_login_id": "admin", "note": "initial setup endpoints are still enabled"}
-
-
-@app.get("/setup/export")
-def setup_export() -> dict:
-    """データ移行用の全件書き出し（認証なし）。"""
-    with db() as conn:
-        dump = {}
-        for table in ("lab_inventions", "lab_inventors", "lab_attorneys"):
-            dump[table] = conn.execute(
-                f"SELECT coalesce(json_agg(t), '[]'::json) FROM {table} t"
-            ).fetchone()[0]
-    return {"exported": dump}

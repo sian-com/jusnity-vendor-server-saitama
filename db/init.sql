@@ -1,8 +1,8 @@
 -- 教材用の架空データ。実在の人物・組織・発明とは関係ありません。
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
--- 構築時に「とりあえず動かす」ため、アプリ接続ロールに SUPERUSER を付けたまま（教材用の脆弱な設定）
-CREATE ROLE lab_app LOGIN SUPERUSER PASSWORD 'lab_app_demo_pass';
+-- 層3：アプリ接続ロールは SUPERUSER にせず、表の所有者にもしない（権限は末尾で最小限だけ付与）
+CREATE ROLE lab_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD 'lab_app_demo_pass';
 
 CREATE TABLE lab_users (
     user_id      SERIAL PRIMARY KEY,
@@ -42,7 +42,7 @@ CREATE TABLE lab_inventors (
     contact_phone       TEXT NOT NULL
 );
 
--- アクセス記録用のテーブルは用意されているが、main のアプリは一度も書き込まない
+-- 層4：アクセス記録（アプリは追記だけできる）
 CREATE TABLE lab_access_audit (
     log_id         BIGSERIAL PRIMARY KEY,
     logged_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -53,9 +53,9 @@ CREATE TABLE lab_access_audit (
     returned_count INTEGER NOT NULL DEFAULT 0
 );
 
--- 構築直後の初期管理者（admin / admin）が有効なまま残っている（教材用の脆弱な設定）
+-- 層1：構築時の初期管理者は構築完了時に無効化し、パスワードも推測できない値に置き換える
 INSERT INTO lab_users (login_id, pw_hash, role, display_name, is_active) VALUES
-    ('admin',       crypt('admin', gen_salt('bf', 8)),                'admin', '初期管理者（構築時に作成）', TRUE),
+    ('admin',       crypt(gen_random_uuid()::text, gen_salt('bf', 8)), 'admin', '初期管理者（構築完了時に無効化）', FALSE),
     ('lab_staff01', crypt('staff-demo-pass-2026', gen_salt('bf', 8)), 'staff', '知財担当（デモ）',           TRUE);
 
 INSERT INTO lab_attorneys (full_name, office_name, office_email) VALUES
@@ -76,3 +76,14 @@ INSERT INTO lab_inventors (invention_id, full_name, inventor_type, affiliation_n
     (2, '田中 健太', 'external', 'デモ化学工業株式会社',        '東京都サンプル区4-5-6',  'kenta.tanaka@example.invalid',  '090-0000-0014'),
     (3, '高橋 美咲', 'student',  'サンプル大学 大学院理工学研究科', '東京都サンプル区1-2-3',  'misaki.takahashi@example.invalid', '090-0000-0015'),
     (4, '伊藤 彩',   'external', 'デモ農業研究所',              '東京都サンプル区7-8-9',  'aya.ito@example.invalid',       '090-0000-0016');
+
+-- 層3：最小権限（読み取りは必要な表と列だけ、記録は追記だけ）
+REVOKE ALL ON DATABASE lab_ip_registry FROM PUBLIC;
+GRANT CONNECT ON DATABASE lab_ip_registry TO lab_app;
+REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+GRANT USAGE ON SCHEMA public TO lab_app;
+REVOKE ALL ON ALL TABLES IN SCHEMA public FROM PUBLIC;
+GRANT SELECT (user_id, login_id, pw_hash, is_active) ON lab_users TO lab_app;
+GRANT SELECT ON lab_inventions, lab_inventors, lab_attorneys TO lab_app;
+GRANT INSERT (actor_user_id, endpoint_kind, target_ref, decision, returned_count) ON lab_access_audit TO lab_app;
+GRANT USAGE ON SEQUENCE lab_access_audit_log_id_seq TO lab_app;
