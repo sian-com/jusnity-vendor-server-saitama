@@ -2,6 +2,7 @@
 import os
 import re
 import secrets
+import time
 
 import psycopg
 from fastapi import FastAPI, Header, HTTPException
@@ -15,8 +16,10 @@ DATABASE_URL = os.environ["DATABASE_URL"]
 # 層1：API 文書（保守用の経路の手がかりになる）を外に出さない。構築用の /setup/ 機能はアプリから外した
 app = FastAPI(title="Lab IP Registry", docs_url=None, redoc_url=None, openapi_url=None)
 
-# ログイン後のセッション（教材用にプロセス内だけで保持）
-SESSIONS: dict[str, int] = {}
+# ログイン後のセッション（教材用にプロセス内だけで保持。TTL と件数上限を設定）
+SESSION_TTL_SECONDS = 3600.0
+MAX_SESSIONS = 1024
+SESSIONS: dict[str, tuple[int, float]] = {}
 LOGIN_ID_RE = re.compile(r"[A-Za-z0-9_.-]{1,32}")
 
 
@@ -42,7 +45,26 @@ def audit(actor_user_id: int | None, endpoint_kind: str, target_ref: str, decisi
 def bearer_user(authorization: str | None) -> int | None:
     if not authorization or not authorization.startswith("Bearer "):
         return None
-    return SESSIONS.get(authorization[len("Bearer "):].strip())
+    tok = authorization[len("Bearer "):].strip()
+    entry = SESSIONS.get(tok)
+    if entry is None:
+        return None
+    user_id, expires_at = entry
+    if time.monotonic() >= expires_at:
+        SESSIONS.pop(tok, None)
+        return None
+    return user_id
+
+
+def issue_session(user_id: int) -> str:
+    now = time.monotonic()
+    for k in [k for k, (_, exp) in SESSIONS.items() if now >= exp]:
+        SESSIONS.pop(k, None)
+    while len(SESSIONS) >= MAX_SESSIONS:
+        SESSIONS.pop(next(iter(SESSIONS)))
+    token = secrets.token_urlsafe(24)
+    SESSIONS[token] = (user_id, now + SESSION_TTL_SECONDS)
+    return token
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -71,8 +93,7 @@ def login(body: LoginBody) -> dict:
         audit(None, "login", target, "denied_invalid_credentials", 0)
         raise HTTPException(status_code=401, detail="invalid_credentials")
     audit(row[0], "login", target, "allowed", 1)
-    token = secrets.token_urlsafe(24)
-    SESSIONS[token] = row[0]
+    token = issue_session(row[0])
     return {"token": token}
 
 

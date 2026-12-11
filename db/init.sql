@@ -1,8 +1,8 @@
 -- 教材用の架空データ。実在の人物・組織・発明とは関係ありません。
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
--- 層3：アプリ接続ロールは SUPERUSER にせず、表の所有者にもしない（権限は末尾で最小限だけ付与）
-CREATE ROLE lab_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD 'lab_app_demo_pass';
+-- 層3：アプリ接続ロールは SUPERUSER にせず、表の所有者にもしない（パスワードも初期値から変更し、権限は末尾で最小限だけ付与）
+CREATE ROLE lab_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD 'demo_lab_app_pass_change_me';
 
 CREATE TABLE lab_users (
     user_id      SERIAL PRIMARY KEY,
@@ -84,6 +84,8 @@ REVOKE CREATE ON SCHEMA public FROM PUBLIC;
 GRANT USAGE ON SCHEMA public TO lab_app;
 REVOKE ALL ON ALL TABLES IN SCHEMA public FROM PUBLIC;
 GRANT SELECT (user_id, login_id, pw_hash, is_active) ON lab_users TO lab_app;
-GRANT SELECT ON lab_inventions, lab_inventors, lab_attorneys TO lab_app;
+GRANT SELECT (invention_id, invention_code, title, filing_status, attorney_id) ON lab_inventions TO lab_app;
+GRANT SELECT (inventor_id, invention_id, full_name, inventor_type, affiliation_name) ON lab_inventors TO lab_app;
+GRANT SELECT (attorney_id, full_name) ON lab_attorneys TO lab_app;
 GRANT INSERT (actor_user_id, endpoint_kind, target_ref, decision, returned_count) ON lab_access_audit TO lab_app;
 GRANT USAGE ON SEQUENCE lab_access_audit_log_id_seq TO lab_app;
